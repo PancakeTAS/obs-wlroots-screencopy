@@ -11,6 +11,7 @@
 #include <wayland-util.h>
 #include <pthread.h>
 #include <fcntl.h>
+#include <stdatomic.h>
 #include <unistd.h>
 #include <gbm.h>
 
@@ -42,6 +43,7 @@ typedef struct {
 
     volatile bool capture_stopsignal;
     struct wl_output* capture_output;
+    atomic_bool capture_cursor;
 
     uint32_t screencopy_frame_format;
     uint32_t screencopy_frame_width;
@@ -108,7 +110,8 @@ static void* capture_thread(void* _) {
         uint64_t start_time = ts.tv_sec * 1000000000ULL + ts.tv_nsec;
 
         // request output capture
-        struct zwlr_screencopy_frame_v1* screencopy_frame = zwlr_screencopy_manager_v1_capture_output(data->screencopy_manager, 0, data->capture_output);
+        const int32_t overlay_cursor = atomic_load(&data->capture_cursor) ? 1 : 0;
+        struct zwlr_screencopy_frame_v1* screencopy_frame = zwlr_screencopy_manager_v1_capture_output(data->screencopy_manager, overlay_cursor, data->capture_output);
         zwlr_screencopy_frame_v1_add_listener(screencopy_frame, &screencopy_frame_listener, data);
         wl_display_roundtrip(data->wl);
         if (data->screencopy_frame_failed) {
@@ -281,6 +284,7 @@ static struct wl_registry_listener listener = {
 static void source_update(void* _, obs_data_t* settings);
 static void* source_create(obs_data_t* settings, obs_source_t* source) {
     source_data* data = bzalloc(sizeof(source_data));
+    atomic_init(&data->capture_cursor, true);
     wl_list_init(&data->outputs);
 
     // create gbm device
@@ -323,6 +327,8 @@ static void* source_create(obs_data_t* settings, obs_source_t* source) {
 
 static void source_update(void* _, obs_data_t* settings) {
     source_data* data = (source_data*) _;
+
+    atomic_store(&data->capture_cursor, obs_data_get_bool(settings, "capture_cursor"));
 
     // find output to capture
     const char* output_pattern = obs_data_get_string(settings, "output");
@@ -415,6 +421,8 @@ static obs_properties_t* source_get_properties(void* _) {
         obs_property_list_add_string(output, label, info->name);
     }
 
+    obs_properties_add_bool(properties, "capture_cursor", "Capture Cursor");
+
     // add gbm and wayland device properties
     obs_properties_t* advanced = obs_properties_create();
     obs_properties_add_text(advanced, "gbm_device", "GBM Device", OBS_TEXT_DEFAULT);
@@ -426,6 +434,7 @@ static obs_properties_t* source_get_properties(void* _) {
 
 static void source_get_defaults(obs_data_t* settings) {
     obs_data_set_default_string(settings, "output", "");
+    obs_data_set_default_bool(settings, "capture_cursor", true);
     obs_data_set_default_string(settings, "gbm_device", NULL);
     obs_data_set_default_string(settings, "wl_display", NULL);
 }
